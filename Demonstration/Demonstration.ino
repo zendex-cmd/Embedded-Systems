@@ -18,6 +18,10 @@ bool modeChanged = true;             // forces the screen to draw at startup
 // ==================================================
 const byte COMPASS_ADDRESS = 0x60;
 
+// Calibrate once at startup while the car points toward North.
+float compassOffset = 0.0;
+bool compassCalibrated = false;
+
 // ==================================================
 // MOTORS
 // ==================================================
@@ -293,7 +297,8 @@ float headingDifference(float target, float current) {
   return difference;
 }
 
-float readHeading() {
+// Read the uncorrected compass measurement.
+float readRawHeading() {
   Wire.beginTransmission(COMPASS_ADDRESS);
   Wire.write(2);
 
@@ -309,7 +314,6 @@ float readHeading() {
 
   unsigned int upperByte = Wire.read();
   unsigned int lowerByte = Wire.read();
-
   unsigned int raw = upperByte * 256 + lowerByte;
 
   if (raw > 3599) {
@@ -317,6 +321,47 @@ float readHeading() {
   }
 
   return raw / 10.0;
+}
+
+// Every steering function uses the corrected compass direction.
+float readHeading() {
+  if (!compassCalibrated) {
+    return -1; // ERROR handling: don't turn without calibration
+  }
+
+  float rawHeading = readRawHeading();
+  if (rawHeading < 0) {
+    return -1; // ERROR handling: compass communication failed
+  }
+
+  return normalizeHeading(rawHeading + compassOffset);
+}
+
+// Call once on startup, with the car physically facing North.
+bool calibrateCompass() {
+  stopMotors();
+  delay(300); // Let the compass reading settle after startup.
+
+  float initialHeading = readRawHeading();
+
+  if (initialHeading < 0) {
+    compassCalibrated = false;
+    lcdPrintLine(2, "Compass error");
+    Serial.println("Compass calibration failed.");
+    return false;
+  }
+
+  compassOffset = -initialHeading;
+  compassCalibrated = true;
+
+  Serial.print("Raw North reading: ");
+  Serial.println(initialHeading, 1);
+  Serial.print("Compass offset: ");
+  Serial.println(compassOffset, 1);
+  Serial.print("Corrected heading: ");
+  Serial.println(readHeading(), 1);
+  lcdPrintLine(2, "Compass calibrated");
+  return true;
 }
 
 bool turnToHeading(float targetHeading) {
@@ -648,6 +693,9 @@ void setup() {
   pinMode(MOTOR_R_PWM, OUTPUT);
 
   stopMotors();
+
+  // IMPORTANT: Point the vehicle toward North BEFORE powering/resetting.
+  calibrateCompass();
 
   attachInterrupt(digitalPinToInterrupt(ENCA_LEFT), countPulse_L, RISING);
   attachInterrupt(digitalPinToInterrupt(ENCA_RIGHT), countPulse_R, RISING);
