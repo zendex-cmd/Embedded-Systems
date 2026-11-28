@@ -441,6 +441,84 @@ bool turnToHeading(float targetHeading) {
   return false;
 }
 
+// Turn through the REQUESTED relative angle, not the shortest compass path.
+// Track signed compass changes across 0/360 so +355 and +360 are full turns.
+// Direction is kept fixed; the two motors stop together at the target.
+bool turnRelative(float requestedDegrees) {
+  stopMotors();
+  if (fabs(requestedDegrees) <= TURN_TOLERANCE) return true;
+
+  float previousHeading = readHeading();
+  if (previousHeading < 0) {
+    lcdPrintLine(2, "Compass error");
+    return false;
+  }
+
+  const bool clockwise = requestedDegrees > 0;
+  const float targetTravel = fabs(requestedDegrees);
+  float traveled = 0.0;
+  unsigned long started = millis();
+  unsigned long lastProgress = started;
+  // More time for nearly complete/full revolutions than absolute 90-deg turns.
+  const unsigned long relativeTimeout = 30000UL;
+
+  // Match the motor orientation already used successfully by turnToHeading().
+  digitalWrite(MOTOR_L_DIR, clockwise ? FORWARD : BACKWARD);
+  digitalWrite(MOTOR_R_DIR, clockwise ? BACKWARD : FORWARD);
+  analogWrite(MOTOR_L_PWM, TURN_SPEED);
+  analogWrite(MOTOR_R_PWM, TURN_SPEED);
+
+  while (millis() - started < relativeTimeout) {
+    checkModeButton();
+    if (joystickMode) {
+      stopMotors();
+      return false;
+    }
+
+    float heading = readHeading();
+    if (heading < 0) {
+      stopMotors();
+      lcdPrintLine(2, "Compass error");
+      return false;
+    }
+
+    // Convert consecutive compass samples into a signed change (-180..+180).
+    // E.g. 359 -> 1 is +2 degrees; 1 -> 359 is -2 degrees.
+    float change = headingDifference(heading, previousHeading);
+    previousHeading = heading;
+
+    // Reject implausibly large sample-to-sample jumps (sensor interference).
+    if (fabs(change) > 60.0) {
+      stopMotors();
+      lcdPrintLine(2, "Compass jump");
+      return false;
+    }
+
+    // Count only rotation in the requested direction, while allowing brief
+    // opposite fluctuations to subtract from the accumulated angle.
+    traveled += clockwise ? change : -change;
+    if (traveled < 0) traveled = 0;
+    if (fabs(change) > 0.2) lastProgress = millis();
+
+    if (traveled >= targetTravel - TURN_TOLERANCE) {
+      stopMotors();
+      Serial.print("Relative turn completed, measured: ");
+      Serial.println(traveled, 1);
+      return true;
+    }
+    if (millis() - lastProgress > 2500UL) {
+      stopMotors();
+      lcdPrintLine(2, "Turn stalled");
+      return false;
+    }
+    delay(20);
+  }
+
+  stopMotors();
+  lcdPrintLine(2, "Turn timeout");
+  return false;
+}
+
 // ==================================================
 // ESP MODE: COMMAND PROCESSING
 // ==================================================
@@ -550,18 +628,16 @@ void processCommand(char *cmd) {
       return;
     }
 
-    // A Turn command is RELATIVE to the current direction.
-    float targetHeading = normalizeHeading(currentHeading + value);
-
+    // Unlike find:North/East/South/West, Turn is a FULL relative rotation.
+    // Do not normalize the target or take the shortest compass route.
     Serial.print("Current heading: ");
     Serial.println(currentHeading, 1);
-
-    Serial.print("Target heading: ");
-    Serial.println(targetHeading, 1);
+    Serial.print("Requested relative turn: ");
+    Serial.println(value, 1);
 
     lcdPrintLine(2, "Turning...");
 
-    bool ok = turnToHeading(targetHeading);
+    bool ok = turnRelative(value);
     stopMotors();
 
     if (ok) {
