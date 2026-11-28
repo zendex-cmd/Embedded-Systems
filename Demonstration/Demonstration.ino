@@ -563,12 +563,31 @@ void processCommand(char *cmd) {
       lcdPrintLine(2, "Invalid direction");
       return;
     }
-    showText(cmd);
-    lcdPrintLine(2, "Finding direction");
+    // Keep mode and most recent ESP command visible while finding direction.
+    lcdPrintLine(0, "MODE: ESP/SERIAL");
+    lcdPrintLine(1, cmd);
+    lcdPrintLine(2, "Heading: --");
+    lcdPrintLine(3, "Finding direction");
+
     bool ok = turnToHeading(destination);
     stopMotors();
     if (modeChanged) return; // Mode button was pressed during turning
-    lcdPrintLine(2, ok ? "Direction found" : "Turn failed");
+
+    // Display the actual, calibrated compass heading (not just target).
+    float actualHeading = readHeading();
+    if (actualHeading >= 0) {
+      const char *directions[] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+      int directionIndex = ((int)((actualHeading + 22.5) / 45.0)) % 8;
+      lcdPrintLine(2, "Heading:"); // Clears remnants of the old line.
+      lcd.setCursor(9, 2);
+      lcd.print(actualHeading, 1);
+      lcd.print(" ");
+      lcd.print(directions[directionIndex]);
+    } else {
+      lcdPrintLine(2, "Compass error");
+    }
+
+    lcdPrintLine(3, ok ? "Direction found" : "Turn failed");
     return;
   }
 
