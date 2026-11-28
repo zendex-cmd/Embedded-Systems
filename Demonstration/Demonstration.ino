@@ -36,7 +36,7 @@ const int BACKWARD = LOW;
 const int JOY_FORWARD  = LOW;
 const int JOY_BACKWARD = HIGH;
 
-const int DRIVE_SPEED = 255;
+int driveSpeed = 200;  // Updated by the ESP webpage: Speed:0..255
 const int TURN_SPEED = 130;
 
 // ==================================================
@@ -52,7 +52,7 @@ const float PULSES_PER_CM = 13.2;
 const float MAX_DISTANCE_CM = 50.0;
 const float TURN_TOLERANCE = 4.0;
 
-const unsigned long DRIVE_TIMEOUT = 10000;
+const unsigned long DRIVE_TIMEOUT = 30000; // Allow 50 cm at reduced speeds
 const unsigned long TURN_TIMEOUT = 15000;
 
 // ==================================================
@@ -191,6 +191,8 @@ void driveDistance(float distanceCm) {
 
   Serial.print("Target pulses: ");
   Serial.println(targetPulses);
+  Serial.print("Selected speed: ");
+  Serial.println(driveSpeed);
 
   if (targetPulses == 0) {
     Serial.println("Distance is zero.");
@@ -211,8 +213,15 @@ void driveDistance(float distanceCm) {
   bool timedOut = false;
   bool aborted = false;
 
-  analogWrite(MOTOR_L_PWM, DRIVE_SPEED);
-  analogWrite(MOTOR_R_PWM, DRIVE_SPEED);
+  if (driveSpeed == 0) {
+    // ERROR handling: zero speed cannot move the vehicle
+    lcdPrintLine(2, "Speed is zero");
+    stopMotors();
+    return;
+  }
+
+  analogWrite(MOTOR_L_PWM, driveSpeed);
+  analogWrite(MOTOR_R_PWM, driveSpeed);
 
   while (!(doneL && doneR)) {
     checkModeButton();
@@ -371,24 +380,51 @@ bool turnToHeading(float targetHeading) {
 // ==================================================
 void processCommand(char *cmd) {
 
-  // Find North command
-  if (strcmp(cmd, "find:North") == 0) {
-    showText(cmd);
-
-    Serial.println("Finding North...");
-    lcdPrintLine(2, "Finding North...");
-
-    bool ok = turnToHeading(0.0);
-    stopMotors();
-
-    if (ok) {
-      Serial.println("Now facing North!");
-      lcdPrintLine(2, "Facing North!");
-    } else {
-      Serial.println("Failed to find North.");
-      lcdPrintLine(2, "North failed");
+  // Speed comes from the ESP webpage: Speed:0..255
+  if (strncmp(cmd, "Speed:", 6) == 0) {
+    const char *number = cmd + 6;
+    if (*number == '\0' || strlen(number) > 3) {
+      // ERROR handling: missing or excessive-length speed
+      lcdPrintLine(2, "Invalid speed");
+      return;
     }
+    for (const char *p = number; *p; ++p) {
+      if (*p < '0' || *p > '9') {
+        // ERROR handling: only whole numbers permitted
+        lcdPrintLine(2, "Invalid speed");
+        return;
+      }
+    }
+    int requestedSpeed = atoi(number);
+    if (requestedSpeed > 255) {
+      // ERROR handling: PWM is between 0 and 255
+      lcdPrintLine(2, "Speed out of range");
+      return;
+    }
+    driveSpeed = requestedSpeed;
+    showText(cmd);
+    lcdPrintLine(2, "Speed updated");
+    return;
+  }
 
+  // Absolute compass buttons: find:North/East/South/West
+  if (strncmp(cmd, "find:", 5) == 0) {
+    float destination;
+    if (strcmp(cmd, "find:North") == 0) destination = 0.0;
+    else if (strcmp(cmd, "find:East") == 0) destination = 90.0;
+    else if (strcmp(cmd, "find:South") == 0) destination = 180.0;
+    else if (strcmp(cmd, "find:West") == 0) destination = 270.0;
+    else {
+      // ERROR handling: unknown direction
+      lcdPrintLine(2, "Invalid direction");
+      return;
+    }
+    showText(cmd);
+    lcdPrintLine(2, "Finding direction");
+    bool ok = turnToHeading(destination);
+    stopMotors();
+    if (modeChanged) return; // Mode button was pressed during turning
+    lcdPrintLine(2, ok ? "Direction found" : "Turn failed");
     return;
   }
 
@@ -440,9 +476,6 @@ void processCommand(char *cmd) {
       return;
     }
 
-    float targetHeading = (value >= 0)
-        ? normalizeHeading(value)
-        : normalizeHeading(-value + 180);
     float currentHeading = readHeading();
 
     if (currentHeading < 0) {
@@ -450,6 +483,9 @@ void processCommand(char *cmd) {
       lcdPrintLine(2, "Compass error");
       return;
     }
+
+    // A Turn command is RELATIVE to the current direction.
+    float targetHeading = normalizeHeading(currentHeading + value);
 
     Serial.print("Current heading: ");
     Serial.println(currentHeading, 1);
@@ -486,7 +522,7 @@ void processCommand(char *cmd) {
   }
 
   Serial.println("Error: unknown command.");
-  Serial.println("Use Move:, Turn:, find:North or LCD:");
+  Serial.println("Use Move:, Turn:, Speed:, find:North/East/South/West or LCD:");
   lcdPrintLine(2, "Unknown command");
 }
 
@@ -618,8 +654,8 @@ void setup() {
 
   Serial.println("Ready!");
   Serial.println("Press button to switch ESP/JOYSTICK mode.");
-  Serial.println("Commands: Move:N (-50..50), Turn:N (-360..360),");
-  Serial.println("          find:North, LCD:your text");
+  Serial.println("Commands: Move:N (-50..50), Turn:N (-360..360)");
+  Serial.println("Speed:N (0..255), find:North/East/South/West");
 }
 
 void loop() {
