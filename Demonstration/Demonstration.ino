@@ -56,7 +56,9 @@ const float PULSES_PER_CM = 13.2;
 const float MAX_DISTANCE_CM = 50.0;
 const float TURN_TOLERANCE = 4.0;
 
-const unsigned long DRIVE_TIMEOUT = 30000; // Allow 50 cm at reduced speeds
+const unsigned long DRIVE_TIMEOUT = 30000; // Overall emergency timeout
+const unsigned long DRIVE_STALL_TIMEOUT = 2000; // No encoder progress while driving
+const unsigned long MAX_WHEEL_GAP_PULSES = 80; // About 6 cm: abort serious mismatch
 const unsigned long TURN_TIMEOUT = 15000;
 
 // ==================================================
@@ -185,14 +187,12 @@ void showMode() {
 void driveDistance(float distanceCm) {
   bool forward = (distanceCm >= 0);
   float absCm = fabs(distanceCm);
-
   unsigned long targetPulses = (unsigned long)(absCm * PULSES_PER_CM + 0.5);
 
   Serial.print("Driving ");
   Serial.print(forward ? "forward " : "backward ");
   Serial.print(absCm, 1);
   Serial.println(" cm");
-
   Serial.print("Target pulses: ");
   Serial.println(targetPulses);
   Serial.print("Selected speed: ");
@@ -200,6 +200,12 @@ void driveDistance(float distanceCm) {
 
   if (targetPulses == 0) {
     Serial.println("Distance is zero.");
+    return;
+  }
+  if (driveSpeed == 0) {
+    // ERROR handling: zero speed cannot move the vehicle
+    lcdPrintLine(2, "Speed is zero");
+    stopMotors();
     return;
   }
 
@@ -212,24 +218,19 @@ void driveDistance(float distanceCm) {
   digitalWrite(MOTOR_R_DIR, forward ? FORWARD : BACKWARD);
 
   unsigned long startTime = millis();
-  bool doneL = false;
-  bool doneR = false;
-  bool timedOut = false;
+  unsigned long lastProgressTime = startTime;
+  unsigned long previousL = 0;
+  unsigned long previousR = 0;
+  bool reachedTarget = false;
   bool aborted = false;
-
-  if (driveSpeed == 0) {
-    // ERROR handling: zero speed cannot move the vehicle
-    lcdPrintLine(2, "Speed is zero");
-    stopMotors();
-    return;
-  }
+  const char *failure = NULL;
 
   analogWrite(MOTOR_L_PWM, driveSpeed);
   analogWrite(MOTOR_R_PWM, driveSpeed);
 
-  while (!(doneL && doneR)) {
+  while (true) {
     checkModeButton();
-    if (joystickMode) {            // button pressed: abort
+    if (joystickMode) {
       aborted = true;
       break;
     }
@@ -239,24 +240,43 @@ void driveDistance(float distanceCm) {
     unsigned long rightNow = pulseCount_R;
     interrupts();
 
-    if (!doneL && leftNow >= targetPulses) {
-      analogWrite(MOTOR_L_PWM, 0);
-      doneL = true;
+    unsigned long now = millis();
+    if (leftNow != previousL || rightNow != previousR) {
+      lastProgressTime = now;
+      previousL = leftNow;
+      previousR = rightNow;
     }
 
-    if (!doneR && rightNow >= targetPulses) {
-      analogWrite(MOTOR_R_PWM, 0);
-      doneR = true;
+    // SAFETY: stop BOTH motors as soon as either wheel reaches its target.
+    // Prevents one wheel from driving alone and pivoting the robot.
+    // NOTE: this is a safe stop, not closed-loop speed synchronization;
+    // the lagging wheel may have traveled less than the requested distance.
+    if (leftNow >= targetPulses || rightNow >= targetPulses) {
+      reachedTarget = true;
+      break;
     }
 
-    if (millis() - startTime >= DRIVE_TIMEOUT) {
-      timedOut = true;
+    unsigned long gap = (leftNow > rightNow) ?
+                        (leftNow - rightNow) : (rightNow - leftNow);
+    if (gap > MAX_WHEEL_GAP_PULSES) {
+      failure = "Wheel mismatch";
+      break;
+    }
+    if (now - lastProgressTime >= DRIVE_STALL_TIMEOUT) {
+      failure = "Encoder stall";
+      break;
+    }
+    if (now - startTime >= DRIVE_TIMEOUT) {
+      failure = "Drive timeout";
       break;
     }
   }
 
   stopMotors();
 
+  // Allow the wheels a short settling period with PWM off; encoder counts
+  // might still change due to coast or electrical noise.
+  delay(100);
   noInterrupts();
   unsigned long finalL = pulseCount_L;
   unsigned long finalR = pulseCount_R;
@@ -268,16 +288,17 @@ void driveDistance(float distanceCm) {
   }
 
   showCounts(finalL, finalR);
-
   Serial.print("Left pulses: ");
   Serial.println(finalL);
   Serial.print("Right pulses: ");
   Serial.println(finalR);
 
-  if (timedOut) {
-    Serial.println("Drive stopped: timeout.");
-  } else {
-    Serial.println("Drive complete.");
+  if (failure != NULL) {
+    Serial.print("Drive stopped: ");
+    Serial.println(failure);
+    lcdPrintLine(1, failure);  // ERROR handling shown on Mega LCD
+  } else if (reachedTarget) {
+    Serial.println("Drive completed (safe synchronized stop).");
   }
 }
 
