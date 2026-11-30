@@ -6,46 +6,34 @@
 
 LiquidCrystal lcd(37, 36, 35, 34, 33, 32);
 
-// ==================================================
-// MODE SWITCH
-// ==================================================
-const byte MODE_BUTTON_PIN = 4;      // button between pin 4 and GND
+// Mode switching
+const byte MODE_BUTTON_PIN = 4;
 volatile bool joystickMode = false;  // false = ESP/serial mode, true = joystick mode
-bool modeChanged = true;             // forces the screen to draw at startup
+bool modeChanged = true;
 
-// ==================================================
-// COMPASS
-// ==================================================
+// Compass
 const byte COMPASS_ADDRESS = 0x60;
 
-// Calibrate once at startup while the car points toward North.
+// Calibration (done at every startup)
 float compassOffset = 0.0;
 bool compassCalibrated = false;
 
-// ==================================================
-// MOTORS
-// ==================================================
+// Motors
 const int MOTOR_L_DIR = 7;
 const int MOTOR_R_DIR = 8;
 const int MOTOR_L_PWM = 9;
 const int MOTOR_R_PWM = 10;
 
-// NOTE: your two original programs used opposite direction levels.
-// ESP code:      forward = HIGH
-// Joystick code: forward = LOW (Motor_forward 0)
-// Both are kept as originals. If one mode drives backwards, flip its pair.
 const int FORWARD  = HIGH;
 const int BACKWARD = LOW;
 
 const int JOY_FORWARD  = LOW;
 const int JOY_BACKWARD = HIGH;
 
-int driveSpeed = 200;  // Updated by the ESP webpage: Speed:0..255
+int driveSpeed = 200;
 const int TURN_SPEED = 130;
 
-// ==================================================
-// ENCODERS
-// ==================================================
+// Encoders
 const int ENCA_RIGHT = 2;
 const int ENCA_LEFT = 3;
 
@@ -56,14 +44,12 @@ const float PULSES_PER_CM = 13.2;
 const float MAX_DISTANCE_CM = 50.0;
 const float TURN_TOLERANCE = 4.0;
 
-const unsigned long DRIVE_TIMEOUT = 30000; // Overall emergency timeout
-const unsigned long DRIVE_STALL_TIMEOUT = 2000; // No encoder progress while driving
-const unsigned long MAX_WHEEL_GAP_PULSES = 80; // About 6 cm: abort serious mismatch
+const unsigned long DRIVE_TIMEOUT = 30000;
+const unsigned long DRIVE_STALL_TIMEOUT = 2000;
+const unsigned long MAX_WHEEL_GAP_PULSES = 80;
 const unsigned long TURN_TIMEOUT = 15000;
 
-// ==================================================
-// JOYSTICK
-// ==================================================
+// Joystick
 const byte xPin = A8;
 const byte yPin = A9;
 
@@ -74,16 +60,11 @@ const int X_DEADZONE_HIGH = 570;
 const int Y_DEADZONE_LOW = 470;
 const int Y_DEADZONE_HIGH = 570;
 
-// ==================================================
-// SERIAL COMMAND BUFFER
-// ==================================================
+// Serial command buffer
 const byte CMD_BUF_SIZE = 40;
 char cmdBuf[CMD_BUF_SIZE];
 byte cmdLen = 0;
 
-// ==================================================
-// BASIC HELPERS
-// ==================================================
 void stopMotors() {
   analogWrite(MOTOR_L_PWM, 0);
   analogWrite(MOTOR_R_PWM, 0);
@@ -146,11 +127,6 @@ void showCounts(unsigned long leftCount, unsigned long rightCount) {
   lcd.print("          ");
 }
 
-// ==================================================
-// MODE BUTTON (polled + debounced)
-// Called from loop() AND from inside blocking loops,
-// so pressing it aborts a drive/turn in progress.
-// ==================================================
 void checkModeButton() {
   static bool lastState = HIGH;
   static unsigned long lastChange = 0;
@@ -161,7 +137,7 @@ void checkModeButton() {
     lastChange = millis();
     lastState = state;
 
-    if (state == LOW) {            // pressed
+    if (state == LOW) {
       joystickMode = !joystickMode;
       modeChanged = true;
       stopMotors();
@@ -181,9 +157,7 @@ void showMode() {
   }
 }
 
-// ==================================================
-// ESP MODE: DRIVE
-// ==================================================
+// ESP mode: driving
 void driveDistance(float distanceCm) {
   bool forward = (distanceCm >= 0);
   float absCm = fabs(distanceCm);
@@ -247,10 +221,6 @@ void driveDistance(float distanceCm) {
       previousR = rightNow;
     }
 
-    // SAFETY: stop BOTH motors as soon as either wheel reaches its target.
-    // Prevents one wheel from driving alone and pivoting the robot.
-    // NOTE: this is a safe stop, not closed-loop speed synchronization;
-    // the lagging wheel may have traveled less than the requested distance.
     if (leftNow >= targetPulses || rightNow >= targetPulses) {
       reachedTarget = true;
       break;
@@ -274,8 +244,6 @@ void driveDistance(float distanceCm) {
 
   stopMotors();
 
-  // Allow the wheels a short settling period with PWM off; encoder counts
-  // might still change due to coast or electrical noise.
   delay(100);
   noInterrupts();
   unsigned long finalL = pulseCount_L;
@@ -296,15 +264,13 @@ void driveDistance(float distanceCm) {
   if (failure != NULL) {
     Serial.print("Drive stopped: ");
     Serial.println(failure);
-    lcdPrintLine(1, failure);  // ERROR handling shown on Mega LCD
+    lcdPrintLine(1, failure);
   } else if (reachedTarget) {
     Serial.println("Drive completed (safe synchronized stop).");
   }
 }
 
-// ==================================================
-// ESP MODE: COMPASS / TURN
-// ==================================================
+// ESP mode: compass and turning
 float normalizeHeading(float heading) {
   while (heading < 0) heading += 360;
   while (heading >= 360) heading -= 360;
@@ -318,7 +284,6 @@ float headingDifference(float target, float current) {
   return difference;
 }
 
-// Read the uncorrected compass measurement.
 float readRawHeading() {
   Wire.beginTransmission(COMPASS_ADDRESS);
   Wire.write(2);
@@ -344,7 +309,6 @@ float readRawHeading() {
   return raw / 10.0;
 }
 
-// Every steering function uses the corrected compass direction.
 float readHeading() {
   if (!compassCalibrated) {
     return -1; // ERROR handling: don't turn without calibration
@@ -358,10 +322,9 @@ float readHeading() {
   return normalizeHeading(rawHeading + compassOffset);
 }
 
-// Call once on startup, with the car physically facing North.
 bool calibrateCompass() {
   stopMotors();
-  delay(300); // Let the compass reading settle after startup.
+  delay(300);
 
   float initialHeading = readRawHeading();
 
@@ -394,7 +357,7 @@ bool turnToHeading(float targetHeading) {
 
   while (millis() - startTime < TURN_TIMEOUT) {
     checkModeButton();
-    if (joystickMode) {            // button pressed: abort
+    if (joystickMode) {
       stopMotors();
       return false;
     }
@@ -441,9 +404,6 @@ bool turnToHeading(float targetHeading) {
   return false;
 }
 
-// Turn through the REQUESTED relative angle, not the shortest compass path.
-// Track signed compass changes across 0/360 so +355 and +360 are full turns.
-// Direction is kept fixed; the two motors stop together at the target.
 bool turnRelative(float requestedDegrees) {
   stopMotors();
   if (fabs(requestedDegrees) <= TURN_TOLERANCE) return true;
@@ -459,10 +419,8 @@ bool turnRelative(float requestedDegrees) {
   float traveled = 0.0;
   unsigned long started = millis();
   unsigned long lastProgress = started;
-  // More time for nearly complete/full revolutions than absolute 90-deg turns.
   const unsigned long relativeTimeout = 30000UL;
 
-  // Match the motor orientation already used successfully by turnToHeading().
   digitalWrite(MOTOR_L_DIR, clockwise ? FORWARD : BACKWARD);
   digitalWrite(MOTOR_R_DIR, clockwise ? BACKWARD : FORWARD);
   analogWrite(MOTOR_L_PWM, TURN_SPEED);
@@ -482,20 +440,15 @@ bool turnRelative(float requestedDegrees) {
       return false;
     }
 
-    // Convert consecutive compass samples into a signed change (-180..+180).
-    // E.g. 359 -> 1 is +2 degrees; 1 -> 359 is -2 degrees.
     float change = headingDifference(heading, previousHeading);
     previousHeading = heading;
 
-    // Reject implausibly large sample-to-sample jumps (sensor interference).
     if (fabs(change) > 60.0) {
       stopMotors();
       lcdPrintLine(2, "Compass jump");
       return false;
     }
 
-    // Count only rotation in the requested direction, while allowing brief
-    // opposite fluctuations to subtract from the accumulated angle.
     traveled += clockwise ? change : -change;
     if (traveled < 0) traveled = 0;
     if (fabs(change) > 0.2) lastProgress = millis();
@@ -519,22 +472,19 @@ bool turnRelative(float requestedDegrees) {
   return false;
 }
 
-// ==================================================
-// ESP MODE: COMMAND PROCESSING
-// ==================================================
+// ESP mode: command processing
 void processCommand(char *cmd) {
 
-  // Speed comes from the ESP webpage: Speed:0..255
   if (strncmp(cmd, "Speed:", 6) == 0) {
     const char *number = cmd + 6;
     if (*number == '\0' || strlen(number) > 3) {
-      // ERROR handling: missing or excessive-length speed
+      // ERROR handling: invalid speed
       lcdPrintLine(2, "Invalid speed");
       return;
     }
     for (const char *p = number; *p; ++p) {
       if (*p < '0' || *p > '9') {
-        // ERROR handling: only whole numbers permitted
+        // ERROR handling: only whole numbers
         lcdPrintLine(2, "Invalid speed");
         return;
       }
@@ -551,19 +501,19 @@ void processCommand(char *cmd) {
     return;
   }
 
-  // Absolute compass buttons: find:North/East/South/West
-  if (strncmp(cmd, "find:", 5) == 0) {
+  // Absolute compass buttons
+  if (strncmp(cmd, "Find:", 5) == 0) {
     float destination;
-    if (strcmp(cmd, "find:North") == 0) destination = 0.0;
-    else if (strcmp(cmd, "find:East") == 0) destination = 90.0;
-    else if (strcmp(cmd, "find:South") == 0) destination = 180.0;
-    else if (strcmp(cmd, "find:West") == 0) destination = 270.0;
+    if (strcmp(cmd, "Finding North") == 0) destination = 0.0;
+    else if (strcmp(cmd, "Finding East") == 0) destination = 90.0;
+    else if (strcmp(cmd, "Finding South") == 0) destination = 180.0;
+    else if (strcmp(cmd, "Finding West") == 0) destination = 270.0;
     else {
       // ERROR handling: unknown direction
       lcdPrintLine(2, "Invalid direction");
       return;
     }
-    // Keep mode and most recent ESP command visible while finding direction.
+    
     lcdPrintLine(0, "MODE: ESP/SERIAL");
     lcdPrintLine(1, cmd);
     lcdPrintLine(2, "Heading: --");
@@ -571,14 +521,13 @@ void processCommand(char *cmd) {
 
     bool ok = turnToHeading(destination);
     stopMotors();
-    if (modeChanged) return; // Mode button was pressed during turning
+    if (modeChanged) return;
 
-    // Display the actual, calibrated compass heading (not just target).
     float actualHeading = readHeading();
     if (actualHeading >= 0) {
       const char *directions[] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
       int directionIndex = ((int)((actualHeading + 22.5) / 45.0)) % 8;
-      lcdPrintLine(2, "Heading:"); // Clears remnants of the old line.
+      lcdPrintLine(2, "Heading:");
       lcd.setCursor(9, 2);
       lcd.print(actualHeading, 1);
       lcd.print(" ");
@@ -647,8 +596,6 @@ void processCommand(char *cmd) {
       return;
     }
 
-    // Unlike find:North/East/South/West, Turn is a FULL relative rotation.
-    // Do not normalize the target or take the shortest compass route.
     Serial.print("Current heading: ");
     Serial.println(currentHeading, 1);
     Serial.print("Requested relative turn: ");
@@ -666,16 +613,16 @@ void processCommand(char *cmd) {
         Serial.println("Turn complete, but final compass read failed.");
         lcdPrintLine(2, "Compass error");
       } else {
-        Serial.print("Now facing: ");
+        Serial.print("Now facing ");
         Serial.println(finalHeading, 1);
 
         lcd.setCursor(0, 2);
-        lcd.print("Facing: ");
+        lcd.print("Facing ");
         lcd.print(finalHeading, 1);
         lcd.print("       ");
       }
     } else {
-      Serial.println("Turn failed (timeout, compass error or mode switch).");
+      Serial.println("Turn failed");
       lcdPrintLine(2, "Turn failed");
     }
 
@@ -683,7 +630,7 @@ void processCommand(char *cmd) {
   }
 
   Serial.println("Error: unknown command.");
-  Serial.println("Use Move:, Turn:, Speed:, find:North/East/South/West or LCD:");
+  Serial.println("Use Move:, Turn:, Speed:, Find North/East/South/West or LCD:");
   lcdPrintLine(2, "Unknown command");
 }
 
@@ -713,11 +660,8 @@ void readSerialCommand() {
   }
 }
 
-// ==================================================
-// JOYSTICK MODE
-// ==================================================
+// Joystick mode
 void controlMotors(int xValue, int yValue) {
-  // Y centered: stop the car
   if (yValue >= Y_DEADZONE_LOW && yValue <= Y_DEADZONE_HIGH) {
     stopMotors();
     return;
@@ -764,7 +708,6 @@ void joystickLoop() {
     int yValue = analogRead(yPin);
     controlMotors(xValue, yValue);
 
-    // LCD refreshed less often to avoid flicker
     if (now - lastLcdUpdate >= 200) {
       lastLcdUpdate = now;
 
@@ -788,9 +731,7 @@ void joystickLoop() {
   }
 }
 
-// ==================================================
-// SETUP / LOOP
-// ==================================================
+// Setup and Loop
 void setup() {
   Serial.begin(9600);
   Wire.begin();
@@ -810,7 +751,6 @@ void setup() {
 
   stopMotors();
 
-  // IMPORTANT: Point the vehicle toward North BEFORE powering/resetting.
   calibrateCompass();
 
   attachInterrupt(digitalPinToInterrupt(ENCA_LEFT), countPulse_L, RISING);
@@ -828,12 +768,11 @@ void loop() {
   if (modeChanged) {
     modeChanged = false;
     stopMotors();
-    cmdLen = 0;                    // drop any half-received command
+    cmdLen = 0;
     showMode();
   }
 
   if (joystickMode) {
-    // Ignore serial commands while the joystick is in control
     while (Serial.available() > 0) Serial.read();
     joystickLoop();
   } else {
